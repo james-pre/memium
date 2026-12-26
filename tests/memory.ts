@@ -121,6 +121,68 @@ export function testMemory(Memory: new (size: number) => Memory<ArrayBufferLike>
 			assert.equal(usageAfterFree.free, 1024 - used);
 		});
 
+		test('allocating a free section of the same size', () => {
+			const mem = new Memory(1024);
+
+			const [first, second] = [mem.alloc(128), mem.alloc(128)];
+			mem.free(first);
+			assert.equal(mem.alloc(128).valueOf(), first.valueOf());
+
+			mem.free(second);
+			assert.deepEqual(mem.usage(), { total: 1024, used: 128, free: 896 });
+		});
+
+		test('freeing neighbors', () => {
+			const mem = new Memory(1024);
+
+			const pointers = [mem.alloc(256), mem.alloc(256), mem.alloc(512)];
+			for (const i of [0, 2, 1]) mem.free(pointers[i]);
+
+			assert.equal(mem.alloc(1024).valueOf(), pointers[0].valueOf());
+		});
+
+		test('freeing twice', () => {
+			const mem = new Memory(1024);
+
+			const pointer = mem.alloc(128);
+			mem.free(pointer);
+			assert.throws(() => mem.free(pointer), { code: 'EINVAL' });
+		});
+
+		test('freeing part of a section', () => {
+			const mem = new Memory(1024);
+
+			const start = mem.alloc(1024).valueOf();
+			mem.free(start + 256, 128);
+			assert.deepEqual(mem.usage(), { total: 1024, used: 896, free: 128 });
+			assert.throws(() => mem.free(start, 512), { code: 'EINVAL' });
+
+			assert.equal(mem.alloc(128).valueOf(), start + 256);
+			mem.free(start, 256);
+			mem.free(start + 256);
+			mem.free(start + 384);
+			assert.equal(mem.usage().used, 0);
+		});
+
+		test('reallocation - move', () => {
+			const mem = new Memory(1024);
+
+			const pointer = mem.alloc(128);
+			mem.alloc(128);
+			new Uint8Array(mem.buffer, pointer.valueOf(), 128).fill(7);
+
+			const moved = mem.realloc(pointer, 256);
+			assert.notEqual(moved.valueOf(), pointer.valueOf());
+			assert.ok(new Uint8Array(mem.buffer, moved.valueOf(), 128).every(byte => byte === 7));
+			assert.equal(mem.usage().used, 384);
+		});
+
+		test('at an offset', () => {
+			const mem = new Memory(1024);
+
+			assert.equal(mem.at(1000).byteLength, 24);
+		});
+
 		test('at error - out of bounds', () => {
 			const mem = new Memory(128);
 

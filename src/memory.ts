@@ -32,9 +32,9 @@ export interface Memory<T extends ArrayBufferLike, U extends MemoryUsage = Memor
 	alloc(size: number): Pointer<any>;
 
 	/**
-	 * Frees a section of memory.
+	 * Frees a section of memory, or only `size` bytes from any part of one.
 	 */
-	free(addr: number | Pointer<any>): void;
+	free(addr: number | Pointer<any>, size?: number): void;
 
 	/**
 	 * Reallocates a section of memory.
@@ -85,122 +85,162 @@ export class ArrayBufferMemory<T extends ArrayBufferLike> extends BufferView<T> 
 		_lastMemory = this;
 	}
 
-	/**
-	 * Collects all free sections that are adjacent to the section at the given address.
-	 *
-	 * @remarks
-	 * This function assumes the provided section exists in the map.
-	 */
-	protected collectFreeSections(at: number | Pointer<any>): void {
-		const sections: [number, Section][] = Object.entries(this.map).map(([k, s]) => [Number(k), s]);
-
-		const i = sections.findIndex(([off]) => off === at);
-		if (i === -1) throw UV('EINVAL');
-
-		let primary = sections[i];
-
-		// "left" side
-		for (const [off, section] of sections.slice(0, i).reverse()) {
-			if (!section.isFree) break;
-
-			section.size += primary[1].size;
-			delete this.map[primary[0]];
-			primary = [off, section];
-		}
-
-		// "right" side
-		for (const [off, section] of sections.slice(i + 1)) {
-			if (!section.isFree) break;
-
-			primary[1].size += section.size;
-			delete this.map[off];
-		}
-	}
-
-	public alloc(size: number): Pointer<Void> {
-		if (size > this.byteLength) throw UV('ENOMEM', 'alloc');
+	/** Merges free sections that are next to each other */
+	protected collectFreeSections(): void {
+		let last: Section | undefined;
+		let end = 0;
 
 		for (const key in this.map) {
 			const off = Number(key);
-			const { size: sectionSize, isFree } = this.map[off];
-			if (!isFree || sectionSize < size) continue;
+			const section = this.map[off];
 
-			this.map[off + size] = { size: sectionSize - size, isFree: true };
-			this.map[off] = { size, isFree: false };
+			if (last && section.isFree && end === off) {
+				last.size += section.size;
+				delete this.map[off];
+			} else last = section.isFree ? section : undefined;
 
-			return new Pointer(Void, off, this);
+			end = off + section.size;
 		}
-
-		throw UV('ENOMEM', 'alloc');
 	}
 
-	public free(addr: number | Pointer<any>): void {
-		addr = addr.valueOf();
-		if (!(addr in this.map)) throw UV('EINVAL', 'free');
+	/** Finds a free section with at least `size` bytes */
+	protected findFree(size: number): number | undefined {
+		for (const key in this.map) {
+			const off = Number(key);
+			if (this.map[off].isFree && this.map[off].size >= size) return off;
+		}
+	}
 
-		this.map[addr].isFree = true;
-		queueMicrotask(() => this.collectFreeSections(addr));
+	/** Marks the first `size` bytes of a section as used, and the rest of it as free */
+	protected take(off: number, size: number): void {
+		const rest = this.map[off].size - size;
+		this.map[off] = { size, isFree: false };
+		if (rest) this.map[off + size] = { size: rest, isFree: true };
+	}
+
+	public alloc(size: number): Pointer<Void> {
+		const off = this.findFree(size);
+		if (off === undefined) throw UV('ENOMEM', 'alloc');
+
+		this.take(off, size);
+		return new Pointer(Void, off, this);
+	}
+
+	public free(addr: number | Pointer<any>, size?: number): void {
+		addr = addr.valueOf();
+
+		const start = Object.keys(this.map)
+			.map(Number)
+			.findLast(off => off <= addr);
+		if (start === undefined || this.map[start].isFree || (size === undefined && start !== addr))
+			throw UV('EINVAL', 'free');
+
+		const sectionEnd = start + this.map[start].size;
+		const end = size === undefined ? sectionEnd : addr + size;
+		if (end <= addr || end > sectionEnd) throw UV('EINVAL', 'free');
+
+		if (start !== addr) this.map[start] = { size: addr - start, isFree: false };
+		if (end !== sectionEnd) this.map[end] = { size: sectionEnd - end, isFree: false };
+		this.map[addr] = { size: end - addr, isFree: true };
+
+		this.collectFreeSections();
 	}
 
 	public realloc<T extends Type = Void>(at: number | Pointer<T>, size: number): Pointer<T> {
 		const pointer = at instanceof Pointer ? at : (new Pointer(Void, at, this) as Pointer<any>);
-		const addr = at instanceof Pointer ? pointer.valueOf() : at;
+		const addr = pointer.valueOf();
 		if (addr > this.byteLength) throw UV('EFAULT');
-		if (size > this.byteLength) throw UV('ENOMEM');
-		if (!(addr in this.map)) throw UV('EINVAL', 'realloc');
+		if (!(addr in this.map) || this.map[addr].isFree) throw UV('EINVAL', 'realloc');
 
-		queueMicrotask(() => this.collectFreeSections(addr));
+		const oldSize = this.map[addr].size;
+		if (size === oldSize) return pointer;
 
-		const off = Number(addr);
-		const oldSize = this.map[off].size;
-
-		if (oldSize >= size) {
-			this.map[off].size = size;
-			this.map[off + size] = { size: oldSize - size, isFree: true };
+		if (size < oldSize) {
+			this.free(addr + size, oldSize - size);
 			return pointer;
 		}
 
-		let needsMove = false;
-		const free = [];
+		const next = this.map[addr + oldSize] as Section | undefined;
 
-		for (const key in this.map) {
-			const off = Number(key);
-			if (off <= addr + oldSize && off >= addr + size) continue;
-
-			if (this.map[off].isFree) free.push(off);
-			else needsMove = true;
-		}
-
-		if (!needsMove) {
-			for (const off of free) delete this.map[off];
-			this.map[addr].size = size;
+		if (next?.isFree && oldSize + next.size >= size) {
+			delete this.map[addr + oldSize];
+			this.map[addr].size += next.size;
+			this.take(addr, size);
 			return pointer;
 		}
 
-		const view = new Uint8Array(this.buffer);
 		const newPointer = new Pointer(pointer.type, this.alloc(size).valueOf(), this);
-
-		view.copyWithin(newPointer.valueOf(), addr, addr + oldSize);
-		this.map[addr].isFree = true;
+		new Uint8Array(this.buffer).copyWithin(newPointer.valueOf(), addr, addr + oldSize);
+		this.free(addr);
 		return newPointer;
 	}
 
 	public usage(): MemoryUsage {
-		let used = 0,
-			free = 0;
+		let free = 0;
 
 		for (const key in this.map) {
-			const off = Number(key);
-			const { size, isFree } = this.map[off];
+			const { size, isFree } = this.map[Number(key)];
 			if (isFree) free += size;
-			else used += size;
 		}
 
-		return { total: this.byteLength, used, free };
+		return { total: this.byteLength, used: this.byteLength - free, free };
 	}
 
 	public at(addr: number): Uint8Array<T> {
 		if (addr > this.byteLength) throw UV('EFAULT');
-		return new Uint8Array(this.buffer, addr, this.byteLength);
+		return new Uint8Array(this.buffer, addr, this.byteLength - addr);
+	}
+}
+
+/** The size in bytes of a WebAssembly page, which is what its memory grows by */
+export const wasmPageSize = 0x10000;
+
+/** The parts of a `WebAssembly.Memory` that are needed to manage it */
+export interface GrowableMemory {
+	readonly buffer: ArrayBufferLike;
+	grow(pages: number): number;
+}
+
+/**
+ * A memory manager for WebAssembly memory, which is grown when there isn't enough of it.
+ * What the memory had to begin with belongs to the program and is never allocated or freed.
+ */
+export class WebAssemblyMemory extends ArrayBufferMemory<ArrayBufferLike> {
+	public constructor(public readonly memory: GrowableMemory) {
+		super(memory.buffer);
+		this.map = [];
+	}
+
+	public override get buffer(): ArrayBufferLike {
+		return this.memory.buffer;
+	}
+
+	public override get byteLength(): number {
+		// The constructor of `ArrayBufferMemory` needs this before there is a `memory`
+		return this.memory?.buffer.byteLength ?? 0;
+	}
+
+	protected override findFree(size: number): number | undefined {
+		return super.findFree(size) ?? this.grow(size);
+	}
+
+	/** Adds enough memory for a section of `size` bytes, which can start in free memory at the end */
+	protected grow(size: number): number | undefined {
+		const last = Object.keys(this.map).map(Number).at(-1);
+		const canExtend = last !== undefined && this.map[last].isFree && last + this.map[last].size === this.byteLength;
+		const pages = Math.ceil((size - (canExtend ? this.map[last].size : 0)) / wasmPageSize);
+
+		let start: number;
+		try {
+			start = this.memory.grow(pages) * wasmPageSize;
+		} catch {
+			return;
+		}
+
+		this.map[start] = { size: pages * wasmPageSize, isFree: true };
+		this.collectFreeSections();
+
+		// The program can grow its memory at any time, which leaves a gap before what was added here
+		return this.findFree(size);
 	}
 }
