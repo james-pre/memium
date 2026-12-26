@@ -4,14 +4,18 @@ import type { UnionToTuple } from 'utilium/types';
 import type { Type } from './types.js';
 import { registerType } from './types.js';
 
-const __view__ = Symbol('DataView');
+const views = new WeakMap<ArrayBufferLike, DataView>();
 
 /**
  * @internal @hidden
  */
-function view(buffer: ArrayBufferLike & { [__view__]?: DataView }): DataView {
-	buffer[__view__] ??= new DataView(buffer);
-	return buffer[__view__];
+function view(buffer: ArrayBufferLike): DataView {
+	const existing = views.get(buffer);
+	if (existing) return existing;
+
+	const created = new DataView(buffer);
+	views.set(buffer, created);
+	return created;
 }
 
 export { view as __view };
