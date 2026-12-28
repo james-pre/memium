@@ -29,21 +29,19 @@
 	"scripts": {
 		"format:check": "prettier --check .",
 		"format": "prettier --write .",
-		"lint": "tsc --noEmit && eslint src",
+		"lint": "tsc --noEmit && oxlint src",
 		"build": "tsc --build",
 		"test": "tsx --test",
 		"prepublishOnly": "npx tsc"
 	},
 	"devDependencies": {
-		"@eslint/js": "^10.0.1",
 		"@types/node": "^25.5.0",
-		"eslint": "^10.1.0",
-		"globals": "^17.4.0",
+		"oxlint": "^1.100.0",
+		"oxlint-tsgolint": "^7.1.2000",
 		"prettier": "^3.2.5",
 		"tsx": "^4.19.1",
-		"typedoc": "^0.28.18",
-		"typescript": "^6.0.2",
-		"typescript-eslint": "^8.58.0"
+		"typedoc": "npm:typedoc-ts7@0.28.22",
+		"typescript": "^7.1.2"
 	},
 	"dependencies": {
 		"kerium": "^1.4.0",

@@ -152,7 +152,7 @@ export class BPlusTree<K, V> implements Map<K, V> {
 	}
 
 	protected isLeaf(page: number): boolean {
-		// eslint-disable-next-line @typescript-eslint/no-unsafe-enum-comparison
+		// oxlint-disable-next-line typescript/no-unsafe-enum-comparison
 		return this.u8[this.base(page)] === Kind.Leaf;
 	}
 

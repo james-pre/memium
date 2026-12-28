@@ -33,7 +33,7 @@ function static_sizeof<T extends TypeLike>(type: T | T[]): Size<T> {
 		return primitive.types[primitive.normalize(type)].size as Size<T>;
 	}
 
-	// eslint-disable-next-line @typescript-eslint/no-base-to-string
+	// oxlint-disable-next-line typescript/no-base-to-string
 	throw new TypeError(`Unable to resolve size of \`${type.toString()}\``);
 }
 

@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/no-array-delete, @typescript-eslint/no-for-in-array */
+/* oxlint-disable typescript/no-array-delete, typescript/no-for-in-array */
 // Work In Progress!
 
 import { UV } from 'kerium';

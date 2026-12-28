@@ -266,7 +266,7 @@ suite('BPlusTree', () => {
 			[1, 2],
 			[3, 6],
 		]);
-		// eslint-disable-next-line @typescript-eslint/no-base-to-string
+		// oxlint-disable-next-line typescript/no-base-to-string
 		assert.equal(String(tree), '[object B+Tree]');
 		tree.clear();
 		assert.equal(tree.size, 0);
